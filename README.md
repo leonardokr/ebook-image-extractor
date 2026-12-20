@@ -1,18 +1,19 @@
 # eBook Image Extractor
 
-Extract images from `EPUB`, `MOBI`, `AZW`, and `AZW3` with reading-order support, filtering, manifest output, and comic archive export.
+Extract images from `EPUB`, `MOBI`, `AZW`, and `AZW3` files with reading-order support, image filtering, manifest output, and comic archive or PDF export.
 
 ## Highlights
 
-- Reading-order-aware extraction for EPUB and MOBI
+- Reading-order-aware extraction for EPUB (OPF spine, HTML `<img>`, and SVG `<image>`) and MOBI/AZW
+- Cover detection via EPUB 2/3 OPF metadata and MOBI EXTH `cover_offset`
 - Image role classification (`cover`, `page`, `thumbnail`, `decoration`)
-- Filtering by size, width, height, and aspect ratio
-- Incremental deduplication with persistent hash cache
-- Optional `manifest.json` and `debug-order` output
+- Filtering by byte size, minimum width/height, and symmetric aspect ratio
+- Thread-safe incremental deduplication with atomic persistent hash cache
+- Optional `manifest.json` and `debug_order.json` output
 - Export formats: `CBZ`, `CBR`, and `PDF` (PDF requires Pillow)
-- Parallel extraction by file
-- Subcommand-based CLI: `scan`, `extract`, `inspect`, `verify`
-- Optional JSON logs
+- Parallel extraction by file with collision-safe recursive output directories
+- Subcommand-based CLI: `scan`, `extract`, `inspect`, `verify` (with legacy positional fallback)
+- Optional JSON log formatting
 
 ## Installation
 
@@ -22,6 +23,12 @@ pip install -e .
 ```
 
 ## CLI
+
+### Version
+
+```bash
+ebook-extract --version
+```
 
 ### Scan
 
@@ -33,6 +40,7 @@ ebook-extract scan /path/to/books -r --format auto
 
 ```bash
 ebook-extract extract /path/to/books \
+  --output-dir /path/to/exports \
   --format auto \
   --recursive \
   --manifest \
@@ -56,6 +64,9 @@ ebook-extract verify /path/to/books -r --format auto
 
 ## Common Extraction Flags
 
+- `--output-dir, -o <path>` (`extract` only)
+- `--format epub|mobi|auto`
+- `--recursive, -r`
 - `--min-size <bytes>`
 - `--min-width <px>`
 - `--min-height <px>`
@@ -63,6 +74,7 @@ ebook-extract verify /path/to/books -r --format auto
 - `--no-dedup`
 - `--add-ignore-hash <sha256>` (repeatable)
 - `--all-images` (EPUB only)
+- `--show-metadata`
 - `--manifest`
 - `--debug-order`
 - `--archive-format cbz|cbr|pdf`
@@ -70,6 +82,7 @@ ebook-extract verify /path/to/books -r --format auto
 - `--parallelism <n>`
 - `--json-logs`
 - `--dry-run`
+- `--verbose, -v`
 
 ## Programmatic Usage
 
@@ -88,15 +101,15 @@ epub = EPUBImageExtractor(
     parallelism=2,
 )
 
-epub.extract_from_directory("books", recursive=True)
+epub.extract_from_directory("books", recursive=True, output_base_dir="exports")
 
 mobi = MobiImageExtractor(write_manifest=True, archive_format="cbr")
-mobi.extract_from_directory("books", recursive=True)
+mobi.extract_from_directory("books", recursive=True, output_base_dir="exports")
 ```
 
 ## Output
 
-For each book, the extractor creates a folder with files named like:
+For each book, the extractor creates a folder named after the ebook with files named like:
 
 ```text
 0000_cover.jpg
@@ -106,13 +119,13 @@ For each book, the extractor creates a folder with files named like:
 
 When enabled:
 
-- `manifest.json` is created in the output folder
-- `debug_order` payload is embedded in manifest
-- archive is generated next to the folder (`.cbz`, `.cbr`, or `.pdf`)
+- `manifest.json` is written to the output folder when `--manifest` is set
+- `debug_order` is embedded inside `manifest.json` when both `--manifest` and `--debug-order` are set, or written to `debug_order.json` when only `--debug-order` is set
+- Comic archives (`.cbz`, `.cbr`) or `.pdf` files are generated next to the output folder and include only extracted image files
 
 ## Notes
 
-- DRM-protected files are not supported.
+- DRM-protected or encrypted files are not supported and will fail with a clear error.
 - `PDF` export requires Pillow:
 
 ```bash
@@ -121,4 +134,4 @@ pip install Pillow
 
 ## License
 
-MIT
+See [LICENSE](LICENSE) for license terms.
