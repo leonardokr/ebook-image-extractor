@@ -111,9 +111,10 @@ def _parse_bmp_dimensions(data: bytes) -> Optional[tuple]:
         return None
     if not data.startswith(b"BM"):
         return None
-    width = struct.unpack("<I", data[18:22])[0]
-    height = struct.unpack("<I", data[22:26])[0]
-    return width, height
+    width, height = struct.unpack("<ii", data[18:26])
+    if width <= 0 or height == 0:
+        return None
+    return width, abs(height)
 
 
 def _parse_webp_dimensions(data: bytes) -> Optional[tuple]:
@@ -122,7 +123,7 @@ def _parse_webp_dimensions(data: bytes) -> Optional[tuple]:
     :param data: WEBP bytes.
     :return: Width and height or ``None``.
     """
-    if len(data) < 30:
+    if len(data) < 25:
         return None
     if not (data.startswith(b"RIFF") and data[8:12] == b"WEBP"):
         return None
@@ -131,11 +132,16 @@ def _parse_webp_dimensions(data: bytes) -> Optional[tuple]:
         w = 1 + int.from_bytes(data[24:27], "little")
         h = 1 + int.from_bytes(data[27:30], "little")
         return w, h
-    if chunk == b"VP8L" and len(data) >= 25:
+    if chunk == b"VP8L" and len(data) >= 25 and data[20] == 0x2F:
         b0, b1, b2, b3 = data[21], data[22], data[23], data[24]
         w = 1 + (((b1 & 0x3F) << 8) | b0)
         h = 1 + (((b3 & 0x0F) << 10) | (b2 << 2) | ((b1 & 0xC0) >> 6))
         return w, h
+    if chunk == b"VP8 " and len(data) >= 30:
+        if (data[20] & 0x01) == 0 and data[23:26] == b"\x9d\x01\x2a":
+            w = struct.unpack("<H", data[26:28])[0] & 0x3FFF
+            h = struct.unpack("<H", data[28:30])[0] & 0x3FFF
+            return w, h
     return None
 
 
@@ -148,14 +154,20 @@ def _parse_jpeg_dimensions(data: bytes) -> Optional[tuple]:
     if len(data) < 4 or not data.startswith(b"\xff\xd8"):
         return None
     i = 2
-    while i + 9 < len(data):
+    while i < len(data):
         if data[i] != 0xFF:
             i += 1
             continue
-        marker = data[i + 1]
-        i += 2
-        if marker in (0xD8, 0xD9):
+        while i < len(data) and data[i] == 0xFF:
+            i += 1
+        if i >= len(data):
+            break
+        marker = data[i]
+        i += 1
+        if marker in (0x00, 0x01) or 0xD0 <= marker <= 0xD8:
             continue
+        if marker in (0xD9, 0xDA):
+            break
         if i + 2 > len(data):
             break
         seg_len = struct.unpack(">H", data[i : i + 2])[0]

@@ -421,6 +421,51 @@ class TestExtractorCompatibility(unittest.TestCase):
         self.assertEqual(metrics.height, 512)
         self.assertEqual(metrics.extension, ".png")
 
+    def test_image_analysis_metrics_webp_lossy(self):
+        """Test metric parser for lossy VP8 WebP dimensions."""
+        vp8_header = (
+            b"RIFF"
+            + struct.pack("<I", 22)
+            + b"WEBP"
+            + b"VP8 "
+            + struct.pack("<I", 10)
+            + b"\x00\x00\x00"
+            + b"\x9d\x01\x2a"
+            + struct.pack("<HH", 640, 480)
+        )
+        metrics = parse_image_metrics(vp8_header)
+        self.assertEqual(metrics.width, 640)
+        self.assertEqual(metrics.height, 480)
+        self.assertEqual(metrics.extension, ".webp")
+
+    def test_image_analysis_metrics_bmp_top_down(self):
+        """Test metric parser for top-down BMP with negative height."""
+        bmp_data = (
+            b"BM"
+            + b"\x00" * 16
+            + struct.pack("<ii", 320, -240)
+            + b"\x00" * 10
+        )
+        metrics = parse_image_metrics(bmp_data)
+        self.assertEqual(metrics.width, 320)
+        self.assertEqual(metrics.height, 240)
+        self.assertEqual(metrics.extension, ".bmp")
+
+    def test_image_analysis_metrics_jpeg_padded_markers(self):
+        """Test metric parser for JPEG with fill bytes and standalone markers."""
+        jpeg_data = (
+            b"\xff\xd8"
+            b"\xff\xff\xd0"
+            b"\xff\xff\xc0"
+            + struct.pack(">HBHHB", 11, 8, 900, 600, 1)
+            + b"\x01\x11\x00"
+            + b"\xff\xd9"
+        )
+        metrics = parse_image_metrics(jpeg_data)
+        self.assertEqual(metrics.width, 600)
+        self.assertEqual(metrics.height, 900)
+        self.assertEqual(metrics.extension, ".jpg")
+
     def test_image_classification_cover(self):
         """Test image role classification for cover images."""
         png_data = (
