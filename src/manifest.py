@@ -101,3 +101,16 @@ def save_manifest(manifest: ExtractionManifest, output_dir: str) -> str:
     with open(output_path, "w", encoding="utf-8") as handle:
         json.dump(manifest.to_dict(), handle, indent=2, ensure_ascii=False)
     return output_path
+
+
+def save_debug_order(debug_order: Dict, output_dir: str) -> str:
+    """Persist standalone debug-order JSON.
+
+    :param debug_order: Order debug payload.
+    :param output_dir: Directory where file is saved.
+    :return: Output file path.
+    """
+    output_path = os.path.join(output_dir, "debug_order.json")
+    with open(output_path, "w", encoding="utf-8") as handle:
+        json.dump(debug_order, handle, indent=2, ensure_ascii=False)
+    return output_path

@@ -2,6 +2,7 @@
 Unit tests for eBook Image Extractors (EPUB and MOBI).
 """
 
+import json
 import unittest
 import tempfile
 import os
@@ -10,7 +11,7 @@ import struct
 import zipfile
 from src.epub_extractor import EPUBImageExtractor
 from src.mobi_extractor import MobiImageExtractor
-from src.image_analysis import parse_image_metrics, classify_image
+from src.image_analysis import ImageMetrics, parse_image_metrics, classify_image
 from src.archive_exporter import export_directory_as_comic_archive
 from src.hash_cache import HashCache
 from src.pdf_exporter import export_directory_as_pdf
@@ -544,6 +545,49 @@ class TestExtractorCompatibility(unittest.TestCase):
             handle.write("{corrupted json")
         recovered = HashCache(cache_path)
         self.assertEqual(recovered.load(), set())
+
+    def test_aspect_ratio_filter_is_symmetric(self):
+        """Test max_aspect_ratio rejects both ultra-wide and ultra-tall images."""
+        extractor = EPUBImageExtractor(max_aspect_ratio=3.0)
+        wide = ImageMetrics(size_bytes=5000, width=1000, height=200, extension=".jpg", mime_type="image/jpeg")
+        tall = ImageMetrics(size_bytes=5000, width=200, height=1000, extension=".jpg", mime_type="image/jpeg")
+        normal = ImageMetrics(size_bytes=5000, width=600, height=800, extension=".jpg", mime_type="image/jpeg")
+
+        self.assertEqual(extractor.should_skip_image(b"wide", "h1", wide), (True, "extreme_aspect_ratio"))
+        self.assertEqual(extractor.should_skip_image(b"tall", "h2", tall), (True, "extreme_aspect_ratio"))
+        self.assertEqual(extractor.should_skip_image(b"norm", "h3", normal), (False, ""))
+
+    def test_finalize_writes_standalone_debug_order(self):
+        """Test debug_order.json is written when write_debug_order is enabled without manifest."""
+        output_dir = os.path.join(self.temp_dir, "debug_only")
+        os.makedirs(output_dir, exist_ok=True)
+        extractor = EPUBImageExtractor(write_manifest=False, write_debug_order=True)
+        payload = {"mode": "epub", "image_references": ["img1.jpg"]}
+
+        extractor.finalize_book_output(output_dir, manifest=None, debug_order=payload)
+
+        debug_path = os.path.join(output_dir, "debug_order.json")
+        self.assertTrue(os.path.exists(debug_path))
+        self.assertFalse(os.path.exists(os.path.join(output_dir, "manifest.json")))
+        with open(debug_path, "r", encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle), payload)
+        self.assertEqual(extractor.get_last_debug_order(), payload)
+
+    def test_resolve_output_dir_preserves_subdirectories(self):
+        """Test recursive output resolution avoids colliding folders with identical filenames."""
+        extractor = EPUBImageExtractor()
+        root = os.path.join(self.temp_dir, "library")
+        file_a = os.path.join(root, "series_a", "vol1.epub")
+        file_b = os.path.join(root, "series_b", "vol1.epub")
+
+        out_a = extractor._resolve_output_dir(root, file_a)
+        out_b = extractor._resolve_output_dir(root, file_b)
+        self.assertNotEqual(out_a, out_b)
+        self.assertEqual(out_a, os.path.join(root, "series_a", "vol1"))
+
+        custom_base = os.path.join(self.temp_dir, "exports")
+        custom_a = extractor._resolve_output_dir(root, file_a, output_base_dir=custom_base)
+        self.assertEqual(custom_a, os.path.join(custom_base, "series_a", "vol1"))
 
 
 if __name__ == "__main__":
