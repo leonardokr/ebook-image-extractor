@@ -12,6 +12,7 @@ from src.epub_extractor import EPUBImageExtractor
 from src.mobi_extractor import MobiImageExtractor
 from src.image_analysis import parse_image_metrics, classify_image
 from src.archive_exporter import export_directory_as_comic_archive
+from src.hash_cache import HashCache
 from src.pdf_exporter import export_directory_as_pdf
 
 
@@ -513,6 +514,25 @@ class TestExtractorCompatibility(unittest.TestCase):
         image.close()
         pdf_path = export_directory_as_pdf(output_dir)
         self.assertTrue(os.path.exists(pdf_path))
+
+    def test_hash_cache_save_load_and_corrupted_recovery(self):
+        """Test HashCache persistence and recovery from malformed JSON."""
+        cache_path = os.path.join(self.temp_dir, "nested", "hashes.json")
+        cache = HashCache(cache_path)
+        self.assertEqual(cache.load(), set())
+
+        cache.add("abc123")
+        cache.add("def456")
+        self.assertTrue(cache.contains("abc123"))
+        cache.save()
+
+        reloaded = HashCache(cache_path)
+        self.assertEqual(reloaded.load(), {"abc123", "def456"})
+
+        with open(cache_path, "w", encoding="utf-8") as handle:
+            handle.write("{corrupted json")
+        recovered = HashCache(cache_path)
+        self.assertEqual(recovered.load(), set())
 
 
 if __name__ == "__main__":
