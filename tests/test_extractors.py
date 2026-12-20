@@ -481,11 +481,13 @@ class TestExtractorCompatibility(unittest.TestCase):
         self.assertEqual(role, "cover")
 
     def test_archive_export_cbz_and_cbr(self):
-        """Test CBZ and CBR archive creation."""
+        """Test CBZ and CBR archive creation excludes non-image files."""
         output_dir = os.path.join(self.temp_dir, "book")
         os.makedirs(output_dir, exist_ok=True)
         with open(os.path.join(output_dir, "0000_page.jpg"), "wb") as handle:
             handle.write(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00")
+        with open(os.path.join(output_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            handle.write("{}")
 
         cbz = export_directory_as_comic_archive(output_dir, "cbz")
         cbr = export_directory_as_comic_archive(output_dir, "cbr")
@@ -494,7 +496,16 @@ class TestExtractorCompatibility(unittest.TestCase):
         self.assertTrue(os.path.exists(cbr))
 
         with zipfile.ZipFile(cbz, "r") as zipf:
-            self.assertIn("0000_page.jpg", zipf.namelist())
+            self.assertEqual(zipf.namelist(), ["0000_page.jpg"])
+
+    def test_archive_export_empty_directory_raises(self):
+        """Test comic archive export fails when no images exist."""
+        empty_dir = os.path.join(self.temp_dir, "empty_book")
+        os.makedirs(empty_dir, exist_ok=True)
+        with open(os.path.join(empty_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            handle.write("{}")
+        with self.assertRaises(ValueError):
+            export_directory_as_comic_archive(empty_dir, "cbz")
 
     def test_pdf_export(self):
         """Test PDF export behavior."""

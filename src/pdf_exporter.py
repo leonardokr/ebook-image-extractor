@@ -28,13 +28,15 @@ def export_directory_as_pdf(output_dir: str) -> str:
         raise ValueError("No supported images available for PDF export.")
 
     pages = []
-    for path in image_paths:
-        img = Image.open(path)
-        pages.append(img.convert("RGB"))
+    try:
+        for path in image_paths:
+            with Image.open(path) as img:
+                pages.append(img.convert("RGB"))
 
-    pdf_path = f"{output_dir}.pdf"
-    first, rest = pages[0], pages[1:]
-    first.save(pdf_path, save_all=True, append_images=rest)
-    for page in pages:
-        page.close()
-    return pdf_path
+        pdf_path = f"{output_dir}.pdf"
+        first, rest = pages[0], pages[1:]
+        first.save(pdf_path, save_all=True, append_images=rest)
+        return pdf_path
+    finally:
+        for page in pages:
+            page.close()
