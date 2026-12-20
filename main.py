@@ -6,11 +6,85 @@ import json
 import logging
 import os
 import sys
-from typing import Dict, List, Optional
+import traceback
+from typing import Dict, List, Optional, Tuple
 
+from src import __version__
 from src.epub_extractor import EPUBImageExtractor
 from src.logging_utils import configure_json_logger
 from src.mobi_extractor import MobiImageExtractor
+
+
+KNOWN_TOP_LEVEL_TOKENS = {
+    "extract",
+    "scan",
+    "inspect",
+    "verify",
+    "-h",
+    "--help",
+    "--version",
+}
+
+
+def _non_negative_int(value: str) -> int:
+    """Parse an integer argument requiring a value greater than or equal to zero.
+
+    :param value: Raw CLI string argument.
+    :return: Parsed integer.
+    :raises argparse.ArgumentTypeError: When the value is negative or not an integer.
+    """
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"Invalid integer value: {value}") from exc
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("Value must be greater than or equal to 0.")
+    return parsed
+
+
+def _positive_int(value: str) -> int:
+    """Parse an integer argument requiring a value greater than or equal to one.
+
+    :param value: Raw CLI string argument.
+    :return: Parsed integer.
+    :raises argparse.ArgumentTypeError: When the value is less than one or not an integer.
+    """
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"Invalid integer value: {value}") from exc
+    if parsed < 1:
+        raise argparse.ArgumentTypeError("Value must be greater than or equal to 1.")
+    return parsed
+
+
+def _non_negative_float(value: str) -> float:
+    """Parse a float argument requiring a value greater than or equal to zero.
+
+    :param value: Raw CLI string argument.
+    :return: Parsed float.
+    :raises argparse.ArgumentTypeError: When the value is negative or not a float.
+    """
+    try:
+        parsed = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"Invalid float value: {value}") from exc
+    if parsed < 0.0:
+        raise argparse.ArgumentTypeError("Value must be greater than or equal to 0.")
+    return parsed
+
+
+def _normalize_argv(raw_args: List[str]) -> List[str]:
+    """Prepend the default extract subcommand when legacy arguments are supplied.
+
+    :param raw_args: Command-line arguments excluding the program name.
+    :return: Normalized argument list suitable for subparser parsing.
+    """
+    if not raw_args:
+        return ["extract"]
+    if raw_args[0] in KNOWN_TOP_LEVEL_TOKENS:
+        return raw_args
+    return ["extract"] + raw_args
 
 
 def _configure_extractor_logging(extractor, json_logs: bool) -> None:
@@ -43,7 +117,9 @@ def _build_common_extractor_kwargs(args: argparse.Namespace) -> Dict:
     }
 
 
-def _make_extractors(args: argparse.Namespace):
+def _make_extractors(
+    args: argparse.Namespace,
+) -> Tuple[Optional[EPUBImageExtractor], Optional[MobiImageExtractor]]:
     """Create requested extractors.
 
     :param args: Parsed arguments.
@@ -67,7 +143,12 @@ def _make_extractors(args: argparse.Namespace):
     return epub, mobi
 
 
-def _collect_files(epub, mobi, directory: str, recursive: bool):
+def _collect_files(
+    epub: Optional[EPUBImageExtractor],
+    mobi: Optional[MobiImageExtractor],
+    directory: str,
+    recursive: bool,
+) -> Tuple[List[str], List[str]]:
     """Collect files by format.
 
     :param epub: EPUB extractor.
@@ -139,9 +220,15 @@ def run_inspect(args: argparse.Namespace) -> int:
     _configure_extractor_logging(extractor, args.json_logs)
     metadata = extractor.extract_metadata(args.file)
     _print_metadata(f"\n{os.path.basename(args.file)}:", metadata)
-    stats = extractor.extract_images(args.file, os.path.join(args.temp_dir, "_inspect"), dry_run=True)
+    extractor.reset_extraction_state()
+    stats = extractor.extract_images(
+        args.file, os.path.join(args.temp_dir, "_inspect"), dry_run=True
+    )
     print("\nDry-run summary:")
     print(json.dumps(stats.to_dict(), indent=2))
+    if args.debug_order:
+        print("\nDebug order:")
+        print(json.dumps(extractor.get_last_debug_order() or {}, indent=2))
     return 0
 
 
@@ -153,21 +240,38 @@ def run_verify(args: argparse.Namespace) -> int:
     """
     epub, mobi = _make_extractors(args)
     epub_files, mobi_files = _collect_files(epub, mobi, args.directory, args.recursive)
-    failures: List[str] = []
-    for extractor, files in [(epub, epub_files), (mobi, mobi_files)]:
-        if not extractor:
-            continue
-        for path in files:
+    failures: List[Tuple[str, str]] = []
+    if epub:
+        for path in epub_files:
             try:
-                stats = extractor.extract_images(path, os.path.join(args.directory, "_verify"), dry_run=True)
+                epub.reset_extraction_state()
+                stats = epub.extract_images(
+                    path,
+                    os.path.join(args.directory, "_verify"),
+                    dry_run=True,
+                    use_html_refs=not args.all_images,
+                )
                 if stats.saved == 0:
-                    failures.append(path)
-            except Exception:
-                failures.append(path)
+                    failures.append((path, "no extractable images found"))
+            except Exception as exc:
+                failures.append((path, str(exc)))
+    if mobi:
+        for path in mobi_files:
+            try:
+                mobi.reset_extraction_state()
+                stats = mobi.extract_images(
+                    path,
+                    os.path.join(args.directory, "_verify"),
+                    dry_run=True,
+                )
+                if stats.saved == 0:
+                    failures.append((path, "no extractable images found"))
+            except Exception as exc:
+                failures.append((path, str(exc)))
     if failures:
         print("Verification failed for:")
-        for path in failures:
-            print(path)
+        for path, reason in failures:
+            print(f"{path}: {reason}")
         return 1
     print("Verification passed.")
     return 0
@@ -182,7 +286,9 @@ def run_extract(args: argparse.Namespace) -> int:
     epub, mobi = _make_extractors(args)
     epub_files, mobi_files = _collect_files(epub, mobi, args.directory, args.recursive)
     if not epub_files and not mobi_files:
-        print("No supported eBook files (EPUB, MOBI, AZW) found in the specified directory.")
+        print(
+            "No supported eBook files (EPUB, MOBI, AZW) found in the specified directory."
+        )
         return 0
 
     if args.show_metadata:
@@ -200,6 +306,7 @@ def run_extract(args: argparse.Namespace) -> int:
             use_html_refs=not args.all_images,
             recursive=args.recursive,
             dry_run=args.dry_run,
+            output_base_dir=args.output_dir,
         )
 
     if mobi_files and mobi:
@@ -210,6 +317,7 @@ def run_extract(args: argparse.Namespace) -> int:
             args.directory,
             recursive=args.recursive,
             dry_run=args.dry_run,
+            output_base_dir=args.output_dir,
         )
     return 0
 
@@ -225,38 +333,51 @@ def _add_common_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--all-images", action="store_true")
     parser.add_argument("--show-metadata", action="store_true")
     parser.add_argument("--add-ignore-hash", action="append", dest="ignore_hashes")
-    parser.add_argument("--min-size", type=int, default=0)
-    parser.add_argument("--min-width", type=int, default=0)
-    parser.add_argument("--min-height", type=int, default=0)
-    parser.add_argument("--max-aspect-ratio", type=float, default=0.0)
+    parser.add_argument("--min-size", type=_non_negative_int, default=0)
+    parser.add_argument("--min-width", type=_non_negative_int, default=0)
+    parser.add_argument("--min-height", type=_non_negative_int, default=0)
+    parser.add_argument("--max-aspect-ratio", type=_non_negative_float, default=0.0)
     parser.add_argument("--no-dedup", action="store_true")
     parser.add_argument("--manifest", action="store_true")
     parser.add_argument("--debug-order", action="store_true")
     parser.add_argument("--archive-format", choices=["cbz", "cbr", "pdf"])
     parser.add_argument("--hash-cache")
-    parser.add_argument("--parallelism", type=int, default=1)
+    parser.add_argument("--parallelism", type=_positive_int, default=1)
     parser.add_argument("--json-logs", action="store_true")
     parser.add_argument("--verbose", "-v", action="store_true")
 
 
-def main() -> None:
-    """CLI entry point."""
-    parser = argparse.ArgumentParser(description="Extract images from EPUB and MOBI files")
+def build_parser() -> argparse.ArgumentParser:
+    """Construct the top-level CLI argument parser with all subcommands.
+
+    :return: Configured :class:`argparse.ArgumentParser`.
+    """
+    parser = argparse.ArgumentParser(
+        description="Extract images from EPUB and MOBI files"
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
+    )
     subparsers = parser.add_subparsers(dest="command")
 
     extract_parser = subparsers.add_parser("extract")
     extract_parser.add_argument("directory", nargs="?", default=".")
+    extract_parser.add_argument("--output-dir", "-o", default=None)
     _add_common_flags(extract_parser)
 
     scan_parser = subparsers.add_parser("scan")
     scan_parser.add_argument("directory", nargs="?", default=".")
-    scan_parser.add_argument("--format", choices=["epub", "mobi", "auto"], default="auto")
+    scan_parser.add_argument(
+        "--format", choices=["epub", "mobi", "auto"], default="auto"
+    )
     scan_parser.add_argument("--recursive", "-r", action="store_true")
     scan_parser.add_argument("--verbose", "-v", action="store_true")
     scan_parser.add_argument("--json-logs", action="store_true")
     scan_parser.add_argument("--add-ignore-hash", action="append", dest="ignore_hashes")
-    scan_parser.set_defaults(ignore_hashes=None)
     scan_parser.set_defaults(
+        ignore_hashes=None,
         min_size=0,
         min_width=0,
         min_height=0,
@@ -270,6 +391,7 @@ def main() -> None:
         dry_run=True,
         all_images=False,
         show_metadata=False,
+        output_dir=None,
     )
 
     inspect_parser = subparsers.add_parser("inspect")
@@ -283,34 +405,44 @@ def main() -> None:
     verify_parser.add_argument("directory", nargs="?", default=".")
     _add_common_flags(verify_parser)
 
-    args = parser.parse_args()
-    if args.command is None:
-        compatibility_args = ["extract"] + sys.argv[1:]
-        args = parser.parse_args(compatibility_args)
+    return parser
+
+
+def run_cli(argv: Optional[List[str]] = None) -> int:
+    """Parse arguments and execute the selected CLI command.
+
+    :param argv: Optional argument list excluding the program name.
+    :return: Process exit code.
+    """
+    raw_args = list(sys.argv[1:] if argv is None else argv)
+    parser = build_parser()
+    args = parser.parse_args(_normalize_argv(raw_args))
 
     if getattr(args, "directory", None) and not os.path.isdir(args.directory):
         print(f"Error: directory '{args.directory}' not found.")
-        sys.exit(1)
+        return 1
 
     try:
         if args.command == "scan":
-            code = run_scan(args)
-        elif args.command == "inspect":
-            code = run_inspect(args)
-        elif args.command == "verify":
-            code = run_verify(args)
-        else:
-            code = run_extract(args)
-        sys.exit(code)
+            return run_scan(args)
+        if args.command == "inspect":
+            return run_inspect(args)
+        if args.command == "verify":
+            return run_verify(args)
+        return run_extract(args)
     except KeyboardInterrupt:
         print("\nOperation canceled by user.")
-        sys.exit(1)
+        return 1
     except Exception as exc:
         print(f"Error: {exc}")
         if getattr(args, "verbose", False):
-            import traceback
             traceback.print_exc()
-        sys.exit(1)
+        return 1
+
+
+def main() -> None:
+    """CLI entry point."""
+    sys.exit(run_cli())
 
 
 if __name__ == "__main__":

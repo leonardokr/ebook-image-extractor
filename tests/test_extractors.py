@@ -2,13 +2,16 @@
 Unit tests for eBook Image Extractors (EPUB and MOBI).
 """
 
+import io
 import json
 import unittest
+from contextlib import redirect_stdout
 import tempfile
 import os
 import shutil
 import struct
 import zipfile
+import main as cli_main
 from src.epub_extractor import EPUBImageExtractor
 from src.exceptions import InvalidFileError
 from src.mobi_extractor import MobiImageExtractor
@@ -822,6 +825,38 @@ class TestExtractorCompatibility(unittest.TestCase):
 
         decompressed = self.mobi_extractor._decompress_palmdoc(b"A\x80\x00B")
         self.assertEqual(decompressed, b"AB")
+
+    def test_cli_legacy_extract_output_dir_inspect_and_verify(self):
+        """Test CLI legacy fallback, --output-dir, inspect --debug-order, and verify."""
+        epub_path = self._create_sample_epub("cli_book.epub")
+        output_base = os.path.join(self.temp_dir, "cli_exports")
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = cli_main.run_cli([self.temp_dir, "--output-dir", output_base])
+        self.assertEqual(code, 0)
+        self.assertTrue(os.path.isdir(os.path.join(output_base, "cli_book")))
+
+        inspect_buf = io.StringIO()
+        with redirect_stdout(inspect_buf):
+            inspect_code = cli_main.run_cli(["inspect", epub_path, "--debug-order"])
+        self.assertEqual(inspect_code, 0)
+        self.assertIn("Debug order:", inspect_buf.getvalue())
+        self.assertIn("OEBPS/Images/hero art.png", inspect_buf.getvalue())
+
+        verify_buf = io.StringIO()
+        with redirect_stdout(verify_buf):
+            verify_code = cli_main.run_cli(["verify", self.temp_dir, "--format", "epub"])
+        self.assertEqual(verify_code, 0)
+        self.assertIn("Verification passed.", verify_buf.getvalue())
+
+    def test_cli_rejects_negative_filter_values(self):
+        """Test CLI argument validation rejects negative sizes and non-positive parallelism."""
+        parser = cli_main.build_parser()
+        with self.assertRaises(SystemExit):
+            parser.parse_args(["extract", ".", "--min-size", "-1"])
+        with self.assertRaises(SystemExit):
+            parser.parse_args(["extract", ".", "--parallelism", "0"])
 
 
 if __name__ == "__main__":
