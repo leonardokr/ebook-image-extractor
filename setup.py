@@ -12,7 +12,7 @@ with open("requirements.txt", "r", encoding="utf-8") as fh:
 
 setup(
     name="ebook-image-extractor",
-    version="0.1.0",
+    version="0.1.1",
     author="Leonardo Klein",
     author_email="leo@ziondev.us",
     description="Python tool to extract images from EPUB and MOBI files with intelligent filtering",
