@@ -589,6 +589,127 @@ class TestExtractorCompatibility(unittest.TestCase):
         custom_a = extractor._resolve_output_dir(root, file_a, output_base_dir=custom_base)
         self.assertEqual(custom_a, os.path.join(custom_base, "series_a", "vol1"))
 
+    def _make_png(self, width: int, height: int, payload: bytes) -> bytes:
+        """Build a minimal PNG byte sequence with custom dimensions and trailing payload."""
+        return (
+            b"\x89PNG\r\n\x1a\n"
+            b"\x00\x00\x00\rIHDR"
+            + struct.pack(">II", width, height)
+            + b"\x08\x02\x00\x00\x00"
+            + payload
+        )
+
+    def _create_sample_epub(self, filename: str) -> str:
+        """Create a synthetic EPUB with OPF spine, cover meta, SVG image, encoded path, and duplicate."""
+        epub_path = os.path.join(self.temp_dir, filename)
+        cover_bytes = self._make_png(400, 600, b"C" * 5000)
+        page1_bytes = self._make_png(500, 700, b"1" * 5000)
+        page2_bytes = self._make_png(500, 700, b"2" * 5000)
+
+        container_xml = (
+            '<?xml version="1.0"?>'
+            '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="OEBPS/content.opf" '
+            'media-type="application/oebps-package+xml"/></rootfiles></container>'
+        )
+        content_opf = (
+            '<?xml version="1.0"?>'
+            '<package xmlns="http://www.idpf.org/2007/opf" version="2.0">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            "<dc:title>Sample Manga</dc:title>"
+            "<dc:creator>Test Author</dc:creator>"
+            '<meta name="cover" content="img-hero"/>'
+            "</metadata>"
+            "<manifest>"
+            '<item id="ch2" href="Text/ch2.htm" media-type="application/xhtml+xml"/>'
+            '<item id="ch1" href="Text/ch1.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="img-hero" href="Images/hero%20art.png" media-type="image/png"/>'
+            "</manifest>"
+            "<spine>"
+            '<itemref idref="ch1"/>'
+            '<itemref idref="ch2"/>'
+            "</spine>"
+            "</package>"
+        )
+        ch1_xhtml = (
+            "<html><body>"
+            '<svg><image xlink:href="../Images/hero%20art.png?v=1"/></svg>'
+            '<img src="../Images/page%201.png#top"/>'
+            '<img src="https://example.com/external.png"/>'
+            "</body></html>"
+        )
+        ch2_htm = (
+            "<html><body>"
+            '<img src="../Images/page%202.png"/>'
+            '<img src="../Images/dup_page1.png"/>'
+            '<img src="../Images/missing.png"/>'
+            "</body></html>"
+        )
+
+        with zipfile.ZipFile(epub_path, "w") as zipf:
+            zipf.writestr("META-INF/container.xml", container_xml)
+            zipf.writestr("OEBPS/content.opf", content_opf)
+            zipf.writestr("OEBPS/Text/ch1.xhtml", ch1_xhtml)
+            zipf.writestr("OEBPS/Text/ch2.htm", ch2_htm)
+            zipf.writestr("OEBPS/Images/hero art.png", cover_bytes)
+            zipf.writestr("OEBPS/Images/page 1.png", page1_bytes)
+            zipf.writestr("OEBPS/Images/page 2.png", page2_bytes)
+            zipf.writestr("OEBPS/Images/dup_page1.png", page1_bytes)
+
+        return epub_path
+
+    def test_epub_normalize_path_decodes_uri_and_strips_query(self):
+        """Test normalize_path decodes percent encoding and strips query and fragment."""
+        result = self.epub_extractor.normalize_path(
+            "OEBPS/Text/ch1.xhtml", "../Images/page%201.png?v=2#frag"
+        )
+        self.assertEqual(result, "OEBPS/Images/page 1.png")
+
+    def test_epub_extract_order_svg_cover_and_dry_run_dedup(self):
+        """Test EPUB extraction handles SVG refs, OPF cover meta, dedup, and dry runs."""
+        epub_path = self._create_sample_epub("sample.epub")
+        out_dir = os.path.join(self.temp_dir, "sample_out")
+
+        metadata = self.epub_extractor.extract_metadata(epub_path)
+        self.assertEqual(metadata.title, "Sample Manga")
+        self.assertEqual(metadata.author, "Test Author")
+        self.assertIsNotNone(metadata.cover_image)
+
+        self.epub_extractor.reset_extraction_state()
+        dry_stats = self.epub_extractor.extract_images(epub_path, out_dir, dry_run=True)
+        self.assertEqual(dry_stats.saved, 3)
+        self.assertEqual(dry_stats.duplicates, 1)
+        self.assertEqual(dry_stats.missing, 1)
+        self.assertFalse(os.path.exists(out_dir))
+        self.assertIsNotNone(self.epub_extractor.get_last_debug_order())
+
+        self.epub_extractor.reset_extraction_state()
+        real_stats = self.epub_extractor.extract_images(epub_path, out_dir, dry_run=False)
+        self.assertEqual(real_stats.saved, 3)
+        self.assertEqual(real_stats.duplicates, 1)
+        self.assertEqual(real_stats.missing, 1)
+        self.assertEqual(
+            sorted(os.listdir(out_dir)),
+            ["0000_cover.png", "0001_page.png", "0002_page.png"],
+        )
+
+    def test_epub_extract_from_directory_persists_hash_cache_in_parallel(self):
+        """Test EPUB directory extraction uses BaseExtractor parallelism and saves hash cache."""
+        self._create_sample_epub("book_a.epub")
+        cache_path = os.path.join(self.temp_dir, "cache", "hashes.json")
+        output_base = os.path.join(self.temp_dir, "exports")
+        extractor = EPUBImageExtractor(
+            hash_cache_path=cache_path,
+            parallelism=2,
+            show_progress=False,
+        )
+        results = extractor.extract_from_directory(
+            self.temp_dir, output_base_dir=output_base
+        )
+        self.assertEqual(len(results), 1)
+        self.assertTrue(os.path.exists(cache_path))
+        self.assertTrue(os.path.isdir(os.path.join(output_base, "book_a")))
+
 
 if __name__ == "__main__":
     loader = unittest.TestLoader()
