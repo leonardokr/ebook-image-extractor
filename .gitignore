@@ -147,6 +147,9 @@ cython_debug/
 
 # Project specific
 *.epub
+*.mobi
+*.azw
+*.azw3
 extracted_images/
 output/
 temp/

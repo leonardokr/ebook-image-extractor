@@ -1,6 +1,6 @@
 """Setup configuration for eBook Image Extractor."""
 
-from setuptools import setup, find_packages
+from setuptools import find_packages, setup
 
 with open("README.md", "r", encoding="utf-8") as fh:
     long_description = fh.read()
@@ -18,8 +18,9 @@ setup(
     description="Python tool to extract images from EPUB and MOBI files with intelligent filtering",
     long_description=long_description,
     long_description_content_type="text/markdown",
-    url="https://github.com/leonardokr/ebook-extract-images",
-    packages=find_packages(),
+    url="https://github.com/leonardokr/ebook-image-extractor",
+    packages=find_packages(exclude=("tests", "tests.*", "examples", "examples.*")),
+    py_modules=["main"],
     classifiers=[
         "Development Status :: 4 - Beta",
         "Intended Audience :: End Users/Desktop",
