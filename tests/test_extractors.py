@@ -4,13 +4,19 @@ Unit tests for eBook Image Extractors (EPUB and MOBI).
 
 import io
 import json
-import unittest
-from contextlib import redirect_stdout
-import tempfile
 import os
 import shutil
 import struct
+import sys
+import tempfile
+import unittest
 import zipfile
+from contextlib import redirect_stdout
+
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
 import main as cli_main
 from src.epub_extractor import EPUBImageExtractor
 from src.exceptions import InvalidFileError
