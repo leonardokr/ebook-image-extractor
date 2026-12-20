@@ -10,6 +10,7 @@ import shutil
 import struct
 import zipfile
 from src.epub_extractor import EPUBImageExtractor
+from src.exceptions import InvalidFileError
 from src.mobi_extractor import MobiImageExtractor
 from src.image_analysis import ImageMetrics, parse_image_metrics, classify_image
 from src.archive_exporter import export_directory_as_comic_archive
@@ -709,6 +710,118 @@ class TestExtractorCompatibility(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertTrue(os.path.exists(cache_path))
         self.assertTrue(os.path.isdir(os.path.join(output_base, "book_a")))
+
+    def _build_synthetic_mobi(
+        self,
+        filename: str,
+        encryption_type: int = 0,
+        header_length: int = 232,
+        first_image_index: int = 2,
+        include_exth_cover: bool = True,
+        duplicate_second_image: bool = False,
+    ) -> str:
+        """Build a valid minimal MOBI file with PalmDB, PalmDOC, MOBI, EXTH, HTML, and PNG records."""
+        cover_png = self._make_png(400, 600, b"M" * 5000)
+        page_png = self._make_png(500, 700, b"P" * 5000)
+        html_bytes = b'<html><body><img recindex="1"/><img recindex="2"/></body></html>'
+
+        palmdoc = struct.pack(
+            ">HHIHHH2s",
+            1,
+            0,
+            len(html_bytes),
+            1,
+            4096,
+            encryption_type,
+            b"\x00\x00",
+        )
+        mobi_header = bytearray(header_length)
+        mobi_header[0:4] = b"MOBI"
+        struct.pack_into(">L", mobi_header, 4, header_length)
+        struct.pack_into(">L", mobi_header, 108, first_image_index)
+        if include_exth_cover and header_length >= 132:
+            struct.pack_into(">L", mobi_header, 128, 0x40)
+
+        exth = bytearray()
+        if include_exth_cover:
+            title_val = b"Synthetic MOBI"
+            title_rec = struct.pack(">LL", 503, 8 + len(title_val)) + title_val
+            cover_rec = struct.pack(">LLL", 201, 12, 0)
+            exth_body = title_rec + cover_rec
+            exth.extend(b"EXTH")
+            exth.extend(struct.pack(">LL", 12 + len(exth_body), 2))
+            exth.extend(exth_body)
+
+        record0 = bytes(palmdoc) + bytes(mobi_header) + bytes(exth)
+        second_img = cover_png if duplicate_second_image else page_png
+        records_data = [record0, html_bytes, cover_png, second_img]
+
+        pdb_header = bytearray(78)
+        pdb_header[0:8] = b"TESTMOBI"
+        pdb_header[60:68] = b"BOOKMOBI"
+        struct.pack_into(">H", pdb_header, 76, len(records_data))
+
+        table_size = len(records_data) * 8
+        cursor = 78 + table_size
+        record_table = bytearray()
+        for idx, rec in enumerate(records_data):
+            record_table.extend(struct.pack(">LL", cursor, idx))
+            cursor += len(rec)
+
+        full_data = bytes(pdb_header) + bytes(record_table) + b"".join(records_data)
+        filepath = os.path.join(self.temp_dir, filename)
+        with open(filepath, "wb") as handle:
+            handle.write(full_data)
+        return filepath
+
+    def test_mobi_rejects_drm_encrypted_file(self):
+        """Test MOBI extraction raises InvalidFileError for DRM-encrypted files."""
+        mobi_path = self._build_synthetic_mobi("drm.mobi", encryption_type=2)
+        out_dir = os.path.join(self.temp_dir, "drm_out")
+        with self.assertRaises(InvalidFileError):
+            self.mobi_extractor.extract_images(mobi_path, out_dir)
+
+    def test_mobi_parses_232_header_exth_cover_and_dry_run_dedup(self):
+        """Test MOBI parses EXTH from 232-byte header, classifies cover, and deduplicates in dry run."""
+        mobi_path = self._build_synthetic_mobi(
+            "cover_dedup.mobi",
+            header_length=232,
+            first_image_index=2,
+            include_exth_cover=True,
+            duplicate_second_image=True,
+        )
+        out_dir = os.path.join(self.temp_dir, "cover_dedup_out")
+
+        metadata = self.mobi_extractor.extract_metadata(mobi_path)
+        self.assertEqual(metadata.title, "Synthetic MOBI")
+        self.assertIsNotNone(metadata.cover_image)
+
+        self.mobi_extractor.reset_extraction_state()
+        dry_stats = self.mobi_extractor.extract_images(mobi_path, out_dir, dry_run=True)
+        self.assertEqual(dry_stats.saved, 1)
+        self.assertEqual(dry_stats.duplicates, 1)
+        self.assertIsNotNone(self.mobi_extractor.get_last_debug_order())
+
+        self.mobi_extractor.reset_extraction_state()
+        real_stats = self.mobi_extractor.extract_images(mobi_path, out_dir, dry_run=False)
+        self.assertEqual(real_stats.saved, 1)
+        self.assertEqual(real_stats.duplicates, 1)
+        self.assertEqual(os.listdir(out_dir), ["0000_cover.png"])
+
+    def test_mobi_handles_sentinel_first_image_index_and_zero_distance_palmdoc(self):
+        """Test MOBI ignores 0xFFFFFFFF first_image_index sentinel and guards zero-distance LZ77."""
+        mobi_path = self._build_synthetic_mobi(
+            "sentinel.mobi",
+            first_image_index=0xFFFFFFFF,
+            include_exth_cover=False,
+        )
+        out_dir = os.path.join(self.temp_dir, "sentinel_out")
+        self.mobi_extractor.reset_extraction_state()
+        stats = self.mobi_extractor.extract_images(mobi_path, out_dir)
+        self.assertEqual(stats.saved, 2)
+
+        decompressed = self.mobi_extractor._decompress_palmdoc(b"A\x80\x00B")
+        self.assertEqual(decompressed, b"AB")
 
 
 if __name__ == "__main__":
